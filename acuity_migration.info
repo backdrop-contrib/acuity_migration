@@ -1,0 +1,6 @@
+name = Acuity Migration Centre
+description = Framework hub for the Acuity migration tools: a categorised dashboard other importers register on. WordPress and Backdrop importers plug in here; the hub itself reads no source database.
+backdrop = 1.x
+type = module
+package = Acuity Migration
+configure = admin/config/acuity-migration

@@ -1,0 +1,366 @@
+<?php
+/**
+ * @file
+ * Acuity Migration Centre: the framework hub the migration tools plug into.
+ *
+ * One "learn it once" surface for every Acuity importer. This module owns the
+ * dashboard, the category grouping and the registration contract; it reads no
+ * source database and holds no import logic of its own. Tools register with
+ * hook_acuity_migration_group_info() and are grouped on the dashboard by a
+ * category (e.g. "wordpress", "backdrop"). Categories are described by
+ * hook_acuity_migration_category_info(), which also lets the module that owns a
+ * category contribute a header to that section — this is how the WordPress
+ * connection banner and export helper reach the dashboard without the hub
+ * knowing anything about WordPress.
+ *
+ * The hub is deliberately "dumb": a calm grouped list of cards, no pass/fail
+ * badges. The step-by-step readiness checklist belongs on each importer's own
+ * Overview tab, built with acuity_migration_checklist().
+ */
+
+/**
+ * Implements hook_help().
+ */
+function acuity_migration_help($path, $arg) {
+  switch ($path) {
+    case 'admin/help#acuity_migration':
+      $output = '<h3>' . t('Acuity Migration Centre') . '</h3>';
+      $output .= '<p>' . t('A framework hub for the Acuity migration tools. It provides one dashboard, at <code>admin/config/acuity-migration</code>, where migration utilities are grouped by the platform you are migrating from (WordPress, Drupal, another Backdrop structure, …). The hub reads no source database and holds no import logic of its own.') . '</p>';
+      $output .= '<h4>' . t('For site builders') . '</h4>';
+      $output .= '<p>' . t('Enable the module for a utility and it appears on the dashboard under its platform. Open a utility to reach its Overview, which lists what it does and the steps to run it. Platforms with no installed utilities do not appear.') . '</p>';
+      $output .= '<h4>' . t('For developers') . '</h4>';
+      $output .= '<ul>';
+      $output .= '<li>' . t('Implement <code>hook_acuity_migration_group_info()</code> to register a utility as a card (title, description, url, category).') . '</li>';
+      $output .= '<li>' . t('Implement <code>hook_acuity_migration_category_info()</code> to declare a platform category (title, description, weight).') . '</li>';
+      $output .= '<li>' . t('Use <code>acuity_migration_checklist()</code> to render a consistent prerequisite checklist on your utility\'s Overview tab.') . '</li>';
+      $output .= '</ul>';
+      $output .= '<p>' . t('See acuity_migration.api.php for the full contract.') . '</p>';
+      return $output;
+  }
+}
+
+/**
+ * Implements hook_menu().
+ *
+ * Registers the single menu-visible hub page plus one hidden section page per
+ * declared category. Tools and category-specific steps (e.g. the WordPress DB
+ * connection form) hang beneath a category's path, so a category is a real path
+ * segment (admin/config/acuity-migration/wordpress/...), giving each category a
+ * natural home for its own steps while only the hub shows in the admin menu.
+ */
+function acuity_migration_menu() {
+  $items = array();
+
+  $items['admin/config/acuity-migration'] = array(
+    'title' => 'Acuity Migration Centre',
+    'description' => 'Dashboard for the Acuity migration tools.',
+    'page callback' => 'acuity_migration_dashboard_page',
+    'access arguments' => array('administer site configuration'),
+    'type' => MENU_NORMAL_ITEM,
+  );
+  $items['admin/config/acuity-migration/dashboard'] = array(
+    'title' => 'Dashboard',
+    'type' => MENU_DEFAULT_LOCAL_TASK,
+    'weight' => -10,
+  );
+
+  // One section page per category. MENU_CALLBACK: reachable (and a valid parent
+  // for each tool's own pages) but hidden from the admin menu tree, so only the
+  // hub is visible and everything below is reached via dashboard cards.
+  foreach (acuity_migration_get_categories() as $key => $info) {
+    $items['admin/config/acuity-migration/' . $key] = array(
+      'title' => $info['title'],
+      'page callback' => 'acuity_migration_section_page',
+      'page arguments' => array($key),
+      'access arguments' => array('administer site configuration'),
+      'type' => MENU_CALLBACK,
+    );
+  }
+
+  return $items;
+}
+
+/**
+ * Implements hook_admin_bar_output_alter().
+ *
+ * Keeps the admin bar clean: only the hub itself shows, reached by its own link;
+ * everything beneath it is reached via the dashboard cards, not the admin menu.
+ *
+ * Backdrop's admin bar renders local tasks (tabs) as menu children, and because
+ * the category and tool landing pages are MENU_CALLBACK (no menu link of their
+ * own), every tool's tabs re-parent up to the nearest real link — this hub — and
+ * pile into one jumbled flyout (Overview, Settings, Assets, Missing files, …).
+ * Rather than make each intermediate page a visible menu item, strip the whole
+ * subtree below the hub from the admin bar here. The tabs still render on the
+ * pages themselves (those come from the router, not this menu).
+ */
+function acuity_migration_admin_bar_output_alter(&$content) {
+  if (!empty($content['menu']['menu'])) {
+    acuity_migration_admin_bar_prune($content['menu']['menu']);
+  }
+}
+
+/**
+ * Recursively removes admin-bar links below the Migration Centre hub.
+ *
+ * The admin-bar tree is keyed by each link's href, with children merged in as
+ * further href keys of the same node. Any key strictly below the hub path is a
+ * descendant to drop; the hub's own key (no trailing slash) is left intact, as
+ * are the render-array '#...' properties.
+ *
+ * @param array $links
+ *   A level of the admin-bar menu tree, altered in place.
+ */
+function acuity_migration_admin_bar_prune(array &$links) {
+  foreach ($links as $key => &$link) {
+    if (is_string($key) && strpos($key, 'admin/config/acuity-migration/') === 0) {
+      unset($links[$key]);
+      continue;
+    }
+    if (is_array($link)) {
+      acuity_migration_admin_bar_prune($link);
+    }
+  }
+}
+
+/**
+ * Returns the declared migration categories, keyed by machine name, weight-sorted.
+ *
+ * The hub declares no categories itself — a category (its title, description and
+ * weight) is owned by whichever installed module represents that platform, via
+ * hook_acuity_migration_category_info(). acuity_wpmc, for example, declares the
+ * "wordpress" category. So the dashboard shows exactly the platforms the site
+ * has migration modules for: install a Drupal 7 migration module and its
+ * category appears; with none installed, no category does. Later implementations
+ * win per key, and backdrop_alter() gets the final say.
+ *
+ * @return array
+ *   Category info arrays keyed by machine name, each with at least a 'title' and
+ *   'weight', optionally a 'description'.
+ */
+function acuity_migration_get_categories() {
+  $categories = &backdrop_static(__FUNCTION__);
+  if (!isset($categories)) {
+    $categories = array();
+    foreach (module_implements('acuity_migration_category_info') as $module) {
+      $result = module_invoke($module, 'acuity_migration_category_info');
+      if (is_array($result)) {
+        foreach ($result as $key => $info) {
+          $categories[$key] = isset($categories[$key]) ? array_merge($categories[$key], $info) : $info;
+        }
+      }
+    }
+    backdrop_alter('acuity_migration_category_info', $categories);
+    foreach ($categories as $key => $info) {
+      $categories[$key] += array('title' => $key, 'weight' => 0);
+    }
+    backdrop_sort($categories, array('weight'));
+  }
+  return $categories;
+}
+
+/**
+ * Returns the registered tools grouped by category, weight-sorted within each.
+ *
+ * Invokes hook_acuity_migration_group_info() across all modules and runs
+ * backdrop_alter(). A tool with no (or an unknown) category falls into the first
+ * declared category so it is never lost.
+ *
+ * @return array
+ *   Category machine name => array of tool info arrays.
+ */
+function acuity_migration_get_tools() {
+  $tools = module_invoke_all('acuity_migration_group_info');
+  backdrop_alter('acuity_migration_group_info', $tools);
+
+  $categories = acuity_migration_get_categories();
+  $default_category = key($categories);
+
+  $grouped = array();
+  foreach ($tools as $key => $tool) {
+    $category = !empty($tool['category']) && isset($categories[$tool['category']])
+      ? $tool['category']
+      : $default_category;
+    $tool += array('weight' => 0);
+    $grouped[$category][$key] = $tool;
+  }
+  foreach ($grouped as &$group) {
+    backdrop_sort($group, array('weight'));
+  }
+  return $grouped;
+}
+
+/**
+ * Page callback: the Migration Centre dashboard.
+ *
+ * A generic, platform-organised list: every declared category is a section
+ * (heading + its framework description), and the utilities inside each are
+ * pulled from the installed modules that registered under it — each card showing
+ * that module's own description, including the platform's own connection/setup
+ * utility where it has one. No readiness badges here by design — that lives on
+ * each tool's Overview tab.
+ */
+function acuity_migration_dashboard_page() {
+  backdrop_add_css(backdrop_get_path('module', 'acuity_migration') . '/acuity_migration.css');
+
+  $build = array();
+  $build['intro'] = array(
+    '#markup' => '<p>' . t('Migration utilities are grouped by the platform you are migrating from. Enable the module for a utility and it appears under its platform below; open a utility to see what it does and the steps to run it.') . '</p>',
+  );
+
+  $categories = acuity_migration_get_categories();
+  $grouped = acuity_migration_get_tools();
+
+  if (empty($categories)) {
+    $build['empty'] = array(
+      '#markup' => '<div class="messages warning">' . t('No migration tools installed. Enable an Acuity migration module (for example the WordPress Migration Centre) to see its platform and utilities here.') . '</div>',
+    );
+    return $build;
+  }
+
+  foreach ($categories as $key => $info) {
+    $tools = isset($grouped[$key]) ? $grouped[$key] : array();
+    $build[$key] = acuity_migration_category_section($info, $tools);
+  }
+
+  return $build;
+}
+
+/**
+ * Page callback: a single category's section (its own path-segment landing).
+ *
+ * Renders the same heading + cards the dashboard shows for one category, so a
+ * category path (admin/config/acuity-migration/wordpress) is a usable landing
+ * for that category's utilities and breadcrumbs, not just a namespace.
+ *
+ * @param string $category
+ *   The category machine name from the path.
+ *
+ * @return array
+ *   A render array, or a "not found" notice for an unknown category.
+ */
+function acuity_migration_section_page($category) {
+  backdrop_add_css(backdrop_get_path('module', 'acuity_migration') . '/acuity_migration.css');
+
+  $categories = acuity_migration_get_categories();
+  if (!isset($categories[$category])) {
+    return array('#markup' => '<div class="messages warning">' . t('Unknown migration category.') . '</div>');
+  }
+  $info = $categories[$category];
+  $grouped = acuity_migration_get_tools();
+  $tools = isset($grouped[$category]) ? $grouped[$category] : array();
+
+  return array(
+    'section' => acuity_migration_category_section($info, $tools, TRUE),
+  );
+}
+
+/**
+ * Builds one category section: heading, description, then the utility cards.
+ *
+ * @param array $info
+ *   The category info (title, description, ...).
+ * @param array $tools
+ *   The tools in this category (already weight-sorted).
+ * @param bool $hide_heading
+ *   TRUE on a single-category section page, where the page title already names
+ *   the category, so the in-body heading is redundant.
+ *
+ * @return array
+ *   A render array for the section.
+ */
+function acuity_migration_category_section(array $info, array $tools, $hide_heading = FALSE) {
+  $section = array(
+    '#type' => 'container',
+    '#attributes' => array('class' => array('acuity-migration-section')),
+  );
+  if (!$hide_heading) {
+    $section['heading'] = array(
+      '#markup' => '<h2 class="acuity-migration-section__title">' . check_plain($info['title']) . '</h2>',
+    );
+  }
+  if (!empty($info['description'])) {
+    $section['description'] = array(
+      '#markup' => '<p class="acuity-migration-section__desc">' . filter_xss_admin($info['description']) . '</p>',
+    );
+  }
+  if (!empty($tools)) {
+    $section['cards'] = acuity_migration_render_cards($tools);
+  }
+  else {
+    $section['no_tools'] = array(
+      '#markup' => '<p class="description">' . t('No utilities installed for this section yet.') . '</p>',
+    );
+  }
+  return $section;
+}
+
+/**
+ * Renders a set of tools as a grid of cards.
+ *
+ * @param array $tools
+ *   Tool info arrays (title, description, url), already weight-sorted.
+ *
+ * @return array
+ *   A render array.
+ */
+function acuity_migration_render_cards(array $tools) {
+  $cards = '';
+  foreach ($tools as $tool) {
+    if (empty($tool['title']) || empty($tool['url'])) {
+      continue;
+    }
+    $title = l($tool['title'], $tool['url'], array('attributes' => array('class' => array('acuity-migration-card__link'))));
+    $desc = !empty($tool['description'])
+      ? '<div class="acuity-migration-card__desc">' . filter_xss_admin($tool['description']) . '</div>'
+      : '';
+    $cards .= '<div class="acuity-migration-card"><div class="acuity-migration-card__title">' . $title . '</div>' . $desc . '</div>';
+  }
+  return array(
+    '#markup' => '<div class="acuity-migration-cards">' . $cards . '</div>',
+  );
+}
+
+/**
+ * Builds a prerequisite / step checklist for an importer's Overview tab.
+ *
+ * The one shared "smart" widget: each importer supplies its own facts (is the
+ * connection set? are users migrated? is content imported?) and this renders
+ * them consistently across every tool. Optional steps render muted, never as a
+ * red incomplete, so a tool a site does not need never nags.
+ *
+ * @param array $steps
+ *   An ordered list of steps, each an array:
+ *   - label: (string) the step text.
+ *   - state: (string) 'done', 'todo' or 'optional'. Defaults to 'todo'.
+ *   - description: (string, optional) a muted sub-line (e.g. a count).
+ *   - link: (array, optional) array('title' => ..., 'href' => ...) rendered as
+ *     an action link for a 'todo'/'optional' step.
+ *
+ * @return array
+ *   A render array. Attaches the hub CSS so the widget looks the same wherever
+ *   it is dropped in.
+ */
+function acuity_migration_checklist(array $steps) {
+  $icons = array('done' => '✔', 'todo' => '○', 'optional' => '·');
+  $items = '';
+  foreach ($steps as $step) {
+    $state = isset($step['state']) && isset($icons[$step['state']]) ? $step['state'] : 'todo';
+    $icon = '<span class="acuity-migration-check__icon" aria-hidden="true">' . $icons[$state] . '</span>';
+    $label = '<span class="acuity-migration-check__label">' . check_plain($step['label']) . '</span>';
+    $sub = !empty($step['description'])
+      ? '<span class="acuity-migration-check__desc">' . filter_xss_admin($step['description']) . '</span>'
+      : '';
+    $action = '';
+    if ($state !== 'done' && !empty($step['link']['title']) && !empty($step['link']['href'])) {
+      $action = ' ' . l($step['link']['title'], $step['link']['href'], array('attributes' => array('class' => array('acuity-migration-check__action'))));
+    }
+    $items .= '<li class="acuity-migration-check acuity-migration-check--' . $state . '">' . $icon . $label . $sub . $action . '</li>';
+  }
+  return array(
+    '#markup' => '<ul class="acuity-migration-checklist">' . $items . '</ul>',
+    '#attached' => array(
+      'css' => array(backdrop_get_path('module', 'acuity_migration') . '/acuity_migration.css'),
+    ),
+  );
+}

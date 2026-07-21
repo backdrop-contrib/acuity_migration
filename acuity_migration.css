@@ -1,0 +1,76 @@
+/**
+ * @file
+ * Acuity Migration Centre — dashboard cards and the Overview checklist widget.
+ * Light, admin-only styling; inherits the admin theme's colours.
+ */
+
+.acuity-migration-section {
+  margin-bottom: 2em;
+}
+.acuity-migration-section__title {
+  margin: 0 0 0.25em;
+}
+.acuity-migration-section__desc {
+  margin: 0 0 1em;
+  color: #666;
+}
+
+/* Dashboard cards: a calm, responsive grid — no badges. */
+.acuity-migration-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1em;
+}
+.acuity-migration-card {
+  flex: 1 1 260px;
+  max-width: 420px;
+  padding: 1em 1.25em;
+  border: 1px solid #d0d0d0;
+  border-radius: 6px;
+  background: #fbfbfb;
+}
+.acuity-migration-card__title {
+  font-size: 1.1em;
+  font-weight: 600;
+  margin-bottom: 0.35em;
+}
+.acuity-migration-card__desc {
+  color: #555;
+  font-size: 0.92em;
+}
+
+/* Overview checklist: state shown by icon + tint, optional steps stay muted. */
+.acuity-migration-checklist {
+  list-style: none;
+  margin: 0 0 1em;
+  padding: 0;
+}
+.acuity-migration-check {
+  padding: 0.35em 0;
+  border-bottom: 1px solid #eee;
+}
+.acuity-migration-check__icon {
+  display: inline-block;
+  width: 1.4em;
+  font-weight: 700;
+}
+.acuity-migration-check--done .acuity-migration-check__icon {
+  color: #3d8b3d;
+}
+.acuity-migration-check--todo .acuity-migration-check__icon {
+  color: #b36b00;
+}
+.acuity-migration-check--optional {
+  color: #888;
+}
+.acuity-migration-check--optional .acuity-migration-check__icon {
+  color: #aaa;
+}
+.acuity-migration-check__desc {
+  color: #888;
+  margin-left: 0.5em;
+  font-size: 0.9em;
+}
+.acuity-migration-check__action {
+  margin-left: 0.5em;
+}
