@@ -4,10 +4,11 @@ Dev convention: the `.info` carries no `version` (the release packager adds it);
 this changelog is the running version tally. On release, the top heading's
 `(unreleased)` becomes the release date.
 
-## 1.x-1.0.0-alpha1 (unreleased)
+## 1.x-1.0.0-beta1 (2026-07-22)
 
 First release: the framework hub for the Acuity migration tools, split out of
 acuity_wpmc so the dashboard is platform-agnostic and shared by every importer.
+Git tag: `1.x-1.0.0-beta1`.
 
 - **Dashboard** at `admin/config/acuity-migration`, grouping migration utilities
   by platform category. Categories are declared by the installed modules
